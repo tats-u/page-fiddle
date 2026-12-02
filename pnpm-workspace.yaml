@@ -9,5 +9,9 @@ saveTypes: true
 minimumReleaseAgeExclude:
   - '@astrojs/markdown-satteri@0.4.2'
   - astro@7.3.4
+  - '@astrojs/internal-helpers@0.13.3'
+  - '@astrojs/runtime@0.1.3'
+  - '@astrojs/solid-js-renderer@0.2.0'
+  - '@astrojs/solid-js@8.0.0'
 allowBuilds:
   esbuild: true

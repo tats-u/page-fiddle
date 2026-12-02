@@ -16,7 +16,7 @@ import {
 	keymap,
 	lineNumbers,
 } from '@codemirror/view';
-import { createEffect, onCleanup, onMount } from 'solid-js';
+import { createEffect, onSettled } from 'solid-js';
 
 interface CodeEditorProps {
 	value: string;
@@ -46,7 +46,7 @@ export default function CodeEditor(props: CodeEditorProps) {
 	const languageCompartment = new Compartment();
 	const themeCompartment = new Compartment();
 
-	onMount(() => {
+	onSettled(() => {
 		if (!container) {
 			return;
 		}
@@ -70,59 +70,57 @@ export default function CodeEditor(props: CodeEditorProps) {
 			}),
 			parent: container,
 		});
+
+		return () => editorView?.destroy();
 	});
 
-	createEffect(() => {
-		if (!editorView) {
-			return;
-		}
+	createEffect(
+		() => props.language,
+		(language) => {
+			editorView?.dispatch({ effects: languageCompartment.reconfigure(language) });
+		},
+		{ defer: true },
+	);
 
-		editorView.dispatch({
-			effects: languageCompartment.reconfigure(props.language),
-		});
-	});
+	createEffect(
+		() => props.darkMode,
+		(darkMode) => {
+			editorView?.dispatch({ effects: themeCompartment.reconfigure(darkMode ? oneDark : []) });
+		},
+		{ defer: true },
+	);
 
-	createEffect(() => {
-		if (!editorView) {
-			return;
-		}
+	createEffect(
+		() => props.value,
+		(nextValue) => {
+			if (!editorView) {
+				return;
+			}
 
-		editorView.dispatch({
-			effects: themeCompartment.reconfigure(props.darkMode ? oneDark : []),
-		});
-	});
+			const currentValue = editorView.state.doc.toString();
+			if (currentValue === nextValue) {
+				return;
+			}
 
-	createEffect(() => {
-		if (!editorView) {
-			return;
-		}
-
-		const nextValue = props.value;
-		const currentValue = editorView.state.doc.toString();
-
-		if (currentValue === nextValue) {
-			return;
-		}
-
-		syncingExternalValue = true;
-		editorView.dispatch({
-			changes: {
-				from: 0,
-				to: currentValue.length,
-				insert: nextValue,
-			},
-		});
-		syncingExternalValue = false;
-	});
-
-	onCleanup(() => {
-		editorView?.destroy();
-	});
+			syncingExternalValue = true;
+			editorView.dispatch({
+				changes: { from: 0, to: currentValue.length, insert: nextValue },
+			});
+			syncingExternalValue = false;
+		},
+		{ defer: true },
+	);
 
 	return (
 		<div class="editor-shell">
 			<div class="editor-shell__label">{props.label}</div>
-			<div class="editor-shell__surface" ref={container} aria-label={props.label} />
+			<div
+				class="editor-shell__surface"
+				ref={(element) => {
+					container = element;
+				}}
+				aria-label={props.label}
+			/>
 		</div>
 	);
 }
