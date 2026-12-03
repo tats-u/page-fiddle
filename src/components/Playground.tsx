@@ -5,12 +5,11 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
+	createStore,
 	For,
-	onCleanup,
-	onMount,
+	onSettled,
 	Show,
 } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
 
 import CodeEditor from './CodeEditor';
 import {
@@ -152,6 +151,15 @@ export default function Playground() {
 		setNoticeTone(tone);
 	}
 
+	function updateSetting<Key extends keyof PlaygroundState['settings']>(
+		key: Key,
+		value: PlaygroundState['settings'][Key],
+	) {
+		setState((draft) => {
+			draft.settings[key] = value;
+		});
+	}
+
 	function openSettings() {
 		if (!settingsDialog || settingsDialog.open) {
 			return;
@@ -253,17 +261,17 @@ export default function Playground() {
 	}
 
 	function applyDecodedHash(hash: string, options?: { silent?: boolean }) {
-		const result = decodeStateFromHash(hash);
+		const { state: sharedState, error } = decodeStateFromHash(hash);
 
-		if (!result.state) {
-			if (result.error) {
-				updateNotice(result.error, 'error');
+		if (!sharedState) {
+			if (error) {
+				updateNotice(error, 'error');
 			}
 
 			return;
 		}
 
-		setState(reconcile(cloneState(result.state)));
+		setState(() => cloneState(sharedState));
 
 		if (!options?.silent) {
 			updateNotice('Loaded the shared document from the URL.', 'success');
@@ -285,7 +293,7 @@ export default function Playground() {
 		}
 	}
 
-	onMount(() => {
+	onSettled(() => {
 		const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
 		const splitLayoutMediaQuery = window.matchMedia(SPLIT_LAYOUT_QUERY);
 		const syncTheme = () => setPrefersDark(mediaQuery.matches);
@@ -295,13 +303,6 @@ export default function Playground() {
 
 		mediaQuery.addEventListener('change', syncTheme);
 		splitLayoutMediaQuery.addEventListener('change', syncSplitLayout);
-		onCleanup(() => {
-			mediaQuery.removeEventListener('change', syncTheme);
-			splitLayoutMediaQuery.removeEventListener('change', syncSplitLayout);
-			stopActiveResize?.();
-			document.body.classList.remove('is-resizing');
-			document.body.style.removeProperty('cursor');
-		});
 
 		setLanguageSuggestions(getSuggestedLanguageTags(window.navigator.languages));
 
@@ -320,49 +321,56 @@ export default function Playground() {
 		};
 
 		window.addEventListener('hashchange', handleHashChange);
-		onCleanup(() => {
+		return () => {
+			mediaQuery.removeEventListener('change', syncTheme);
+			splitLayoutMediaQuery.removeEventListener('change', syncSplitLayout);
 			window.removeEventListener('hashchange', handleHashChange);
-		});
+			stopActiveResize?.();
+			document.body.classList.remove('is-resizing');
+			document.body.style.removeProperty('cursor');
+		};
 	});
 
-	createEffect(() => {
-		const language = state.settings.markupLanguage;
+	createEffect(
+		() => state.settings.markupLanguage,
+		(language) => {
+			void loadMarkupLanguageExtension(language)
+				.then((extension) => {
+					if (state.settings.markupLanguage === language) {
+						setMarkupLanguageExtension(extension);
+					}
+				})
+				.catch((error) => {
+					console.error(error);
+				});
+		},
+	);
 
-		void loadMarkupLanguageExtension(language)
-			.then((extension) => {
-				if (state.settings.markupLanguage === language) {
-					setMarkupLanguageExtension(extension);
-				}
-			})
-			.catch((error) => {
-				console.error(error);
-			});
-	});
+	createEffect(
+		() => (isPreviewReady() ? previewInput() : undefined),
+		(snapshot) => {
+			if (!snapshot) {
+				return;
+			}
 
-	createEffect(() => {
-		if (!isPreviewReady()) {
-			return;
-		}
-
-		const snapshot = previewInput();
-
-		void previewScheduler
-			.run(snapshot)
-			.then((result) => {
-				if (result) {
-					setPreview(result);
-				}
-			})
-			.catch((error) => {
-				console.error(error);
-				setPreview(
-					createPreviewFailureRender(
-						snapshot.settings.colorScheme,
-						error instanceof Error ? error.message : 'Unknown preview error.',
-					),
-				);
-			});
-	});
+			void previewScheduler
+				.run(snapshot)
+				.then((result) => {
+					if (result) {
+						setPreview(result);
+					}
+				})
+				.catch((error) => {
+					console.error(error);
+					setPreview(
+						createPreviewFailureRender(
+							snapshot.settings.colorScheme,
+							error instanceof Error ? error.message : 'Unknown preview error.',
+						),
+					);
+				});
+		},
+	);
 
 	return (
 		<div class="app-shell">
@@ -380,7 +388,7 @@ export default function Playground() {
 						class="button button--ghost"
 						type="button"
 						aria-haspopup="dialog"
-						aria-expanded={isSettingsOpen()}
+					aria-expanded={isSettingsOpen() ? 'true' : 'false'}
 						onClick={openSettings}
 					>
 						Settings
@@ -392,26 +400,38 @@ export default function Playground() {
 			</header>
 
 			<main
-				ref={workspaceElement}
-				classList={{
+				ref={(element) => {
+					workspaceElement = element;
+				}}
+				class={{
 					workspace: true,
 					'workspace--split': isSplitLayout(),
 				}}
 				style={splitLayoutStyle()}
 			>
-				<section ref={editorPaneGroupElement} class="editor-pane-group" aria-label="Editors">
+				<section
+					ref={(element) => {
+						editorPaneGroupElement = element;
+					}}
+					class="editor-pane-group"
+					aria-label="Editors"
+				>
 					<CodeEditor
 						label={`${MARKUP_LANGUAGE_LABELS[state.settings.markupLanguage]} editor`}
 						value={state.documents.markup}
 						language={markupLanguageExtension()}
 						darkMode={prefersDark()}
-						onChange={(value) => setState('documents', 'markup', value)}
+						onChange={(value) => {
+							setState((draft) => {
+								draft.documents.markup = value;
+							});
+						}}
 					/>
 					<Show when={isSplitLayout()}>
 						<div
 							class="splitter splitter--vertical"
 							role="separator"
-							tabIndex={0}
+							tabindex={0}
 							aria-label="Resize editors"
 							aria-orientation="vertical"
 							aria-valuemin={MIN_EDITOR_SPLIT * 100}
@@ -426,7 +446,11 @@ export default function Playground() {
 						value={state.documents.styles}
 						language={CSS_LANGUAGE}
 						darkMode={prefersDark()}
-						onChange={(value) => setState('documents', 'styles', value)}
+						onChange={(value) => {
+							setState((draft) => {
+								draft.documents.styles = value;
+							});
+						}}
 					/>
 				</section>
 
@@ -434,7 +458,7 @@ export default function Playground() {
 					<div
 						class="splitter splitter--horizontal"
 						role="separator"
-						tabIndex={0}
+						tabindex={0}
 						aria-label="Resize preview"
 						aria-orientation="horizontal"
 						aria-valuemin={MIN_WORKSPACE_SPLIT * 100}
@@ -471,7 +495,9 @@ export default function Playground() {
 			</main>
 
 			<dialog
-				ref={settingsDialog}
+				ref={(element) => {
+					settingsDialog = element;
+				}}
 				class="settings-dialog"
 				onClose={() => setIsSettingsOpen(false)}
 				onClick={(event) => {
@@ -494,8 +520,7 @@ export default function Playground() {
 							<select
 								value={state.settings.markupLanguage}
 								onInput={(event) =>
-									setState(
-										'settings',
+									updateSetting(
 										'markupLanguage',
 										event.currentTarget.value as MarkupLanguage,
 									)
@@ -514,8 +539,7 @@ export default function Playground() {
 							<select
 								value={state.settings.colorScheme}
 								onInput={(event) =>
-									setState(
-										'settings',
+									updateSetting(
 										'colorScheme',
 										event.currentTarget
 											.value as PlaygroundState['settings']['colorScheme'],
@@ -535,24 +559,24 @@ export default function Playground() {
 							<input
 								type="text"
 								value={state.settings.lang}
-								onInput={(event) =>
-									setState('settings', 'lang', event.currentTarget.value)
-								}
-								onBlur={(event) =>
-									setState('settings', 'lang', event.currentTarget.value.trim())
-								}
+								onInput={(event) => updateSetting('lang', event.currentTarget.value)}
+								onBlur={(event) => {
+									const value = event.currentTarget.value.trim();
+									event.currentTarget.value = value;
+									updateSetting('lang', value);
+								}}
 								placeholder="en"
 							/>
 							<div class="field__choices" aria-label="Suggested page languages">
 								<For each={languageSuggestions()}>
 									{(option) => (
 										<button
-											classList={{
+										class={{
 												'choice-chip': true,
 												'choice-chip--active': state.settings.lang === option,
 											}}
 											type="button"
-											onClick={() => setState('settings', 'lang', option)}
+										onClick={() => updateSetting('lang', option)}
 										>
 											{option}
 										</button>
@@ -566,9 +590,7 @@ export default function Playground() {
 							<textarea
 								rows={3}
 								value={state.settings.externalCss}
-								onInput={(event) =>
-									setState('settings', 'externalCss', event.currentTarget.value)
-								}
+							onInput={(event) => updateSetting('externalCss', event.currentTarget.value)}
 								placeholder="One HTTPS URL per line"
 							/>
 						</label>
@@ -578,9 +600,7 @@ export default function Playground() {
 							<textarea
 								rows={4}
 								value={state.settings.headTags}
-								onInput={(event) =>
-									setState('settings', 'headTags', event.currentTarget.value)
-								}
+							onInput={(event) => updateSetting('headTags', event.currentTarget.value)}
 								placeholder="<meta name=&quot;description&quot; content=&quot;...&quot;>"
 							/>
 						</label>
@@ -591,7 +611,7 @@ export default function Playground() {
 								rows={2}
 								value={state.settings.htmlAttributes}
 								onInput={(event) =>
-									setState('settings', 'htmlAttributes', event.currentTarget.value)
+									updateSetting('htmlAttributes', event.currentTarget.value)
 								}
 								placeholder='dir="ltr" data-theme="preview"'
 							/>
